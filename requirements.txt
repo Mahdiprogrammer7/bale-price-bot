@@ -6,3 +6,5 @@ pymongo
 certifi
 oilpriceapi
 google-genai
+yt-dlp>=2025.1.15
+
