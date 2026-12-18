@@ -1493,8 +1493,9 @@ async def download_instagram_video(url):
 
 
 
+
 async def send_instagram_video(chat_id, filepath, caption=""):
-    """ارسال ویدئو با کتابخانه Bale"""
+    """ارسال فایل ویدئویی دانلودشده به بله"""
 
     try:
         if not os.path.isfile(filepath):
@@ -1505,13 +1506,18 @@ async def send_instagram_video(chat_id, filepath, caption=""):
         if file_size == 0:
             raise RuntimeError("فایل ویدئو خالی است.")
 
-        video = InputFile(filepath)
+        # فایل محلی باید به‌صورت فایل بازشده به InputFile داده شود
+        with open(filepath, "rb") as video_file:
+            video = InputFile(
+                video_file,
+                file_name=os.path.basename(filepath)
+            )
 
-        result = await bot.send_video(
-            chat_id=int(chat_id),
-            video=video,
-            caption="✅ دانلود ویدئوی اینستاگرام با موفقیت انجام شد"
-        )
+            result = await bot.send_video(
+                chat_id=int(chat_id),
+                video=video,
+                caption="✅ دانلود ویدئوی اینستاگرام با موفقیت انجام شد"
+            )
 
         print(
             f"✅ Instagram video sent | user={chat_id} | size={file_size}",
@@ -1527,6 +1533,7 @@ async def send_instagram_video(chat_id, filepath, caption=""):
             flush=True
         )
         raise
+
 
 
 
