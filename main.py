@@ -4,6 +4,8 @@ import json
 import time
 import asyncio
 import threading
+import tempfile
+import shutil
 import certifi
 import aiohttp
 from flask import Flask
@@ -1200,6 +1202,7 @@ def main_menu_keyboard(lang="fa"):
     markup.add(InlineKeyboardButton(text=t("menu_convert", lang), callback_data="CONV:NEW"), row=1)
     markup.add(InlineKeyboardButton(text=t("menu_market", lang), callback_data="MENU:MARKET"), row=2)
     markup.add(InlineKeyboardButton(text="🤖 هوش مصنوعی" if lang == "fa" else "🤖 AI Assistant", callback_data="AI:OPEN"), row=2)
+    markup.add(InlineKeyboardButton(text="📥 اینستاگرام دانلودر" if lang == "fa" else "📥 Instagram Downloader", callback_data="INSTAGRAM:OPEN"), row=3)
     markup.add(InlineKeyboardButton(text=t("menu_fav", lang), callback_data="FAV:VIEW"), row=3)
     markup.add(InlineKeyboardButton(text=t("menu_alert", lang), callback_data="ALERT:NEW"), row=3)
     markup.add(InlineKeyboardButton(text=t("menu_myalerts", lang), callback_data="MENU:MYALERTS"), row=4)
@@ -1431,6 +1434,84 @@ def fav_view_keyboard(lang="fa"):
 # ============================================================
 #                       پردازش‌ها
 # ============================================================
+
+
+# ============================================================
+#                 دانلودر اینستاگرام
+# ============================================================
+INSTAGRAM_URL_RE = re.compile(
+    r"^https?://(?:www\.)?instagram\.com/(?:reel|reels|p)/[A-Za-z0-9_-]+/?(?:\?.*)?$",
+    re.IGNORECASE,
+)
+
+def instagram_downloader_keyboard(lang="fa"):
+    markup = InlineKeyboardMarkup()
+    markup.add(InlineKeyboardButton(
+        text="🏠 بازگشت به منوی اصلی" if lang == "fa" else "🏠 Back to Main Menu",
+        callback_data="MENU:MAIN"
+    ), row=0)
+    return markup
+
+
+async def download_instagram_video(url):
+    """دانلود محتوای ویدیویی عمومی Reels/Post با yt-dlp؛ خروجی در فایل موقت."""
+    def _download():
+        from yt_dlp import YoutubeDL
+
+        temp_dir = tempfile.mkdtemp(prefix="arz_instagram_")
+        options = {
+            "outtmpl": os.path.join(temp_dir, "%(id)s.%(ext)s"),
+            "format": "best[ ext=mp4 ][vcodec!=none][acodec!=none]/best[ext=mp4]/best",
+            "merge_output_format": "mp4",
+            "noplaylist": True,
+            "quiet": True,
+            "no_warnings": True,
+            "retries": 2,
+            "socket_timeout": 25,
+            "max_filesize": 45 * 1024 * 1024,
+        }
+        try:
+            with YoutubeDL(options) as ydl:
+                info = ydl.extract_info(url, download=True)
+                filepath = ydl.prepare_filename(info)
+                if not os.path.exists(filepath):
+                    base, _ = os.path.splitext(filepath)
+                    candidates = [base + ".mp4"] + [
+                        os.path.join(temp_dir, name) for name in os.listdir(temp_dir)
+                        if name.lower().endswith((".mp4", ".mov", ".mkv", ".webm"))
+                    ]
+                    filepath = next((p for p in candidates if os.path.isfile(p)), "")
+                if not filepath or not os.path.isfile(filepath):
+                    raise RuntimeError("فایل ویدئو پس از دانلود پیدا نشد.")
+                if os.path.getsize(filepath) > 45 * 1024 * 1024:
+                    raise RuntimeError("حجم ویدئو بیشتر از محدودیت ۴۵ مگابایت است.")
+                return temp_dir, filepath, info.get("title", "Instagram video")
+        except Exception:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            raise
+    return await asyncio.to_thread(_download)
+
+
+async def send_instagram_video(chat_id, filepath, caption=""):
+    """ارسال ویدئو با API رسمی سازگار بله، خارج از event loop."""
+    def _send():
+        api_url = f"https://tapi.bale.ai/bot{BOT_TOKEN}/sendVideo"
+        with open(filepath, "rb") as video_file:
+            response = requests.post(
+                api_url,
+                data={"chat_id": str(chat_id), "caption": "✅ دانلود با موفقیت انجام شد"},
+                files={"video": (os.path.basename(filepath), video_file, "video/mp4")},
+                timeout=120,
+            )
+        try:
+            body = response.json()
+        except Exception:
+            body = {}
+        if response.status_code != 200 or not body.get("ok", False):
+            raise RuntimeError(body.get("description") or f"HTTP {response.status_code}")
+        return body
+    return await asyncio.to_thread(_send)
+
 
 async def show_main_menu(target, user_id, edit=False):
     lang = await get_user_language(user_id)
@@ -2450,6 +2531,39 @@ async def on_message(message: Message):
             await message.reply("⚠️ پاسخ هوش مصنوعی دریافت نشد؛ سهمیه این سؤال مصرف نشد.\nلطفاً چند دقیقه دیگر دوباره تلاش کن.")
         return
 
+    # ==================== دانلودر اینستاگرام ====================
+    if user_states.get(user_id, {}).get("state") == "instagram_downloader":
+        if text in {"/cancel", "لغو", "بازگشت", "🔙 بازگشت", "🏠 منوی اصلی"}:
+            clear_state(user_id)
+            await show_main_menu(message, user_id)
+            return
+        if not text:
+            await message.reply("لطفاً لینک ریلز یا پست ویدئویی اینستاگرام را به‌صورت متن ارسال کن.")
+            return
+        clean_url = text.strip().split()[0].strip("<>")
+        if not INSTAGRAM_URL_RE.match(clean_url):
+            await message.reply(
+                "❌ لینک معتبر نیست. فقط لینک ریلز یا پست اینستاگرام را ارسال کن.\\n"
+                "مثال: https://www.instagram.com/reel/DfRWXG9kwLn/"
+            )
+            return
+        await message.reply("⏳ لینک دریافت شد؛ در حال دانلود ویدئو هستم. کمی صبر کن...")
+        temp_dir = None
+        try:
+            temp_dir, video_path, video_title = await download_instagram_video(clean_url)
+            await send_instagram_video(user_id, video_path, video_title)
+            await message.reply("✅ ویدئو ارسال شد. برای دانلود ویدئوی دیگری، لینک بعدی را بفرست.")
+        except Exception as download_error:
+            print(f"❌ Instagram download failed | user={user_id} | {type(download_error).__name__}: {download_error}", flush=True)
+            await message.reply(
+                "⚠️ دانلود انجام نشد. ممکن است پست خصوصی باشد، اینستاگرام دسترسی را محدود کرده باشد، "
+                "یا لینک شامل محتوای ویدئویی قابل دانلود نباشد. لینک یک پست عمومی را امتحان کن."
+            )
+        finally:
+            if temp_dir:
+                shutil.rmtree(temp_dir, ignore_errors=True)
+        return
+
     # ============================================================
     #       وضعیت‌های ثبت‌نام / زبان
     # ============================================================
@@ -3026,6 +3140,25 @@ async def on_callback(callback: CallbackQuery):
                 components=main_menu_keyboard(lang)
             )
             return
+
+    if data == "INSTAGRAM:OPEN":
+        clear_state(user_id)
+        user_states[user_id] = {"state": "instagram_downloader", "data": {}}
+        intro = (
+            "📥 **اینستاگرام دانلودر ارز آنلاین**\\n\\n"
+            "لینک عمومی ریلز یا پست ویدئویی اینستاگرام را ارسال کن تا ویدئو را دانلود و همین‌جا برایت بفرستم.\\n\\n"
+            "🔹 نمونه لینک: https://www.instagram.com/reel/XXXXXXXX/\\n"
+            "🔹 برای خروج، دکمه بازگشت به منوی اصلی را بزن."
+        ) if lang == "fa" else (
+            "📥 **Instagram Downloader**\\n\\n"
+            "Send a public Instagram Reel or video post link and I will send the video here.\\n\\n"
+            "Use the button below to return to the main menu."
+        )
+        try:
+            await callback.message.edit(intro, components=instagram_downloader_keyboard(lang))
+        except Exception:
+            await callback.message.reply(intro, components=instagram_downloader_keyboard(lang))
+        return
 
     if data == "AI:OPEN":
         clear_state(user_id)
