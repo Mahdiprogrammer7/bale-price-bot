@@ -9,7 +9,7 @@ import shutil
 import certifi
 import aiohttp
 from flask import Flask
-from bale import Bot, Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
+from bale import Bot, Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, InputFile
 import requests
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo.server_api import ServerApi
@@ -1492,25 +1492,42 @@ async def download_instagram_video(url):
     return await asyncio.to_thread(_download)
 
 
+
 async def send_instagram_video(chat_id, filepath, caption=""):
-    """ارسال ویدئو با API رسمی سازگار بله، خارج از event loop."""
-    def _send():
-        api_url = f"https://tapi.bale.ai/bot{BOT_TOKEN}/sendVideo"
-        with open(filepath, "rb") as video_file:
-            response = requests.post(
-                api_url,
-                data={"chat_id": str(chat_id), "caption": "✅ دانلود با موفقیت انجام شد"},
-                files={"video": (os.path.basename(filepath), video_file, "video/mp4")},
-                timeout=120,
-            )
-        try:
-            body = response.json()
-        except Exception:
-            body = {}
-        if response.status_code != 200 or not body.get("ok", False):
-            raise RuntimeError(body.get("description") or f"HTTP {response.status_code}")
-        return body
-    return await asyncio.to_thread(_send)
+    """ارسال ویدئو با کتابخانه Bale"""
+
+    try:
+        if not os.path.isfile(filepath):
+            raise FileNotFoundError("فایل ویدئو پیدا نشد.")
+
+        file_size = os.path.getsize(filepath)
+
+        if file_size == 0:
+            raise RuntimeError("فایل ویدئو خالی است.")
+
+        video = InputFile(filepath)
+
+        result = await bot.send_video(
+            chat_id=int(chat_id),
+            video=video,
+            caption="✅ دانلود ویدئوی اینستاگرام با موفقیت انجام شد"
+        )
+
+        print(
+            f"✅ Instagram video sent | user={chat_id} | size={file_size}",
+            flush=True
+        )
+
+        return result
+
+    except Exception as e:
+        print(
+            f"❌ Instagram send failed | user={chat_id} | "
+            f"{type(e).__name__}: {e}",
+            flush=True
+        )
+        raise
+
 
 
 async def show_main_menu(target, user_id, edit=False):
@@ -2547,22 +2564,45 @@ async def on_message(message: Message):
                 "مثال: https://www.instagram.com/reel/DfRWXG9kwLn/"
             )
             return
+       
         await message.reply("⏳ لینک دریافت شد؛ در حال دانلود ویدئو هستم. کمی صبر کن...")
+
         temp_dir = None
+
         try:
             temp_dir, video_path, video_title = await download_instagram_video(clean_url)
-            await send_instagram_video(user_id, video_path, video_title)
-            await message.reply("✅ ویدئو ارسال شد. برای دانلود ویدئوی دیگری، لینک بعدی را بفرست.")
-        except Exception as download_error:
-            print(f"❌ Instagram download failed | user={user_id} | {type(download_error).__name__}: {download_error}", flush=True)
-            await message.reply(
-                "⚠️ دانلود انجام نشد. ممکن است پست خصوصی باشد، اینستاگرام دسترسی را محدود کرده باشد، "
-                "یا لینک شامل محتوای ویدئویی قابل دانلود نباشد. لینک یک پست عمومی را امتحان کن."
+
+            await message.reply("📤 دانلود تمام شد؛ در حال ارسال ویدئو به بله...")
+
+            await send_instagram_video(
+                user_id,
+                video_path,
+                video_title
             )
+
+            await message.reply(
+                "✅ ویدئو با موفقیت ارسال شد!\n\n"
+                "برای دانلود ویدئوی دیگری، لینک بعدی را بفرست."
+            )
+
+        except Exception as error:
+            print(
+                f"❌ Instagram processing failed | user={user_id} | "
+                f"{type(error).__name__}: {error}",
+                flush=True
+            )
+
+            await message.reply(
+                "⚠️ در دانلود یا ارسال ویدئو مشکلی پیش آمد.\n"
+                "لطفاً چند دقیقه دیگر دوباره تلاش کن."
+            )
+
         finally:
             if temp_dir:
                 shutil.rmtree(temp_dir, ignore_errors=True)
+
         return
+
 
     # ============================================================
     #       وضعیت‌های ثبت‌نام / زبان
